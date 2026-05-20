@@ -43,6 +43,34 @@ use std::path::{Path, PathBuf};
 // Parameters
 // ---------------------------------------------------------------------------
 
+/// Resolve a path referenced *inside* a parameter file against the PluMA
+/// pipeline convention (`<prefix>/parameters/<name>.txt` → resolve against
+/// `<prefix>`). Falls back to the parameter file's parent directory, then
+/// the raw value.
+pub fn resolve_input_path(param_file: &Path, value: &str) -> PathBuf {
+    let p = Path::new(value);
+    if p.is_absolute() {
+        return p.to_path_buf();
+    }
+    let param_dir = param_file.parent();
+    let prefix = param_dir.and_then(Path::parent);
+    if let Some(pre) = prefix {
+        let candidate = pre.join(p);
+        if candidate.exists() {
+            return candidate;
+        }
+    }
+    if let Some(pd) = param_dir {
+        let candidate = pd.join(p);
+        if candidate.exists() {
+            return candidate;
+        }
+    }
+    prefix
+        .map(|pre| pre.join(p))
+        .unwrap_or_else(|| p.to_path_buf())
+}
+
 fn read_parameters<P: AsRef<Path>>(path: P) -> Result<HashMap<String, String>, Box<dyn Error>> {
     let text = fs::read_to_string(path)?;
     let mut params = HashMap::new();
@@ -335,25 +363,14 @@ impl PhyloSeqGlomPlugin {
 
 impl PluMAPlugin for PhyloSeqGlomPlugin {
     fn input(&mut self, filepath: String) -> Result<(), Box<dyn Error>> {
-        let params = read_parameters(&filepath)?;
-        self.otu_path = Some(
-            params
-                .get("OTU")
-                .ok_or("parameter file missing 'OTU'")?
-                .into(),
-        );
-        self.tax_path = Some(
-            params
-                .get("TAX")
-                .ok_or("parameter file missing 'TAX'")?
-                .into(),
-        );
-        self.meta_path = Some(
-            params
-                .get("META")
-                .ok_or("parameter file missing 'META'")?
-                .into(),
-        );
+        let param_file = PathBuf::from(&filepath);
+        let params = read_parameters(&param_file)?;
+        let otu = params.get("OTU").ok_or("parameter file missing 'OTU'")?;
+        let tax = params.get("TAX").ok_or("parameter file missing 'TAX'")?;
+        let meta = params.get("META").ok_or("parameter file missing 'META'")?;
+        self.otu_path = Some(resolve_input_path(&param_file, otu));
+        self.tax_path = Some(resolve_input_path(&param_file, tax));
+        self.meta_path = Some(resolve_input_path(&param_file, meta));
         self.level = Some(
             params
                 .get("LEVEL")
@@ -591,6 +608,27 @@ mod tests {
             let content = std::fs::read_to_string(&p).unwrap();
             assert!(!content.is_empty(), "{f} should be non-empty");
         }
+    }
+
+    #[test]
+    fn resolve_input_path_uses_pluma_prefix_convention() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prefix = tmp.path();
+        let params_dir = prefix.join("parameters");
+        std::fs::create_dir_all(&params_dir).unwrap();
+        let target = prefix.join("glom_otu.csv");
+        std::fs::write(&target, "OTU\n").unwrap();
+        let param_file = params_dir.join("foo.txt");
+        std::fs::write(&param_file, "").unwrap();
+        assert_eq!(resolve_input_path(&param_file, "glom_otu.csv"), target);
+    }
+
+    #[test]
+    fn resolve_input_path_preserves_absolute() {
+        assert_eq!(
+            resolve_input_path(Path::new("/etc/foo.txt"), "/abs/x.csv"),
+            PathBuf::from("/abs/x.csv")
+        );
     }
 
     #[test]
