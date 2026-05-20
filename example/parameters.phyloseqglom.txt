@@ -1,0 +1,4 @@
+OTU	example/otu_table.csv
+TAX	example/tax_table.csv
+META	example/metadata_table.csv
+LEVEL	Genus
